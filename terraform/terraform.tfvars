@@ -1,0 +1,5 @@
+bucket_name           = "autovend-lotmap-site"
+dynamodb_table_name  = "Cars"
+lambda_function_name = "car-handler"
+lambda_package       = "../lambda/car-handler.zip"
+api_name             = "car-api"

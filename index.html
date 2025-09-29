@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8" />
+  <title>AutoVendUSA Lot Map</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <style>
+    #map { height: 100vh; }
+
+    .car-wrapper { width: 32px; height: 32px; }
+
+    #addCarBtn {
+      position: absolute; top: 10px; right: 10px; z-index: 999;
+      font-size: 24px; padding: 5px 10px; cursor: pointer;
+    }
+    #carForm {
+      position: absolute; top: 50px; right: 10px; z-index: 999;
+      background: white; padding: 10px; border: 1px solid #ccc; display: none;
+    }
+    select, button, input { margin-top: 5px; width: 100%; padding: 4px; box-sizing: border-box; }
+
+    /* color tints */
+    .tint-red    { filter: invert(20%) sepia(70%) saturate(3200%) hue-rotate(0deg) brightness(90%) contrast(100%); }
+    .tint-blue   { filter: invert(30%) sepia(60%) saturate(2200%) hue-rotate(195deg) brightness(88%) contrast(95%); }
+    .tint-green  { filter: invert(45%) sepia(55%) saturate(1900%) hue-rotate(90deg) brightness(90%) contrast(90%); }
+    .tint-yellow { filter: invert(85%) sepia(40%) saturate(1300%) hue-rotate(5deg) brightness(97%) contrast(95%); }
+    .tint-gray   { filter: grayscale(100%) brightness(0.85); }
+    .tint-white  { filter: brightness(1.5) grayscale(0%); }
+    .tint-black  { filter: brightness(0.3) contrast(140%) grayscale(100%); }
+
+    /* hover rotate button */
+    .rotate-btn {
+      position: absolute; display: none; z-index: 2000;
+      background: #fff; border: 1px solid #ccc; border-radius: 999px;
+      width: 28px; height: 28px; box-shadow: 0 6px 18px rgba(0,0,0,0.15);
+      font-size: 16px; line-height: 28px; text-align: center; cursor: pointer;
+      user-select: none;
+    }
+    .rotate-btn:hover { background: #f3f3f3; }
+  </style>
+</head>
+<body>
+  <div id="map"></div>
+
+  <button id="addCarBtn">＋</button>
+  <div id="carForm">
+    <select id="carType">
+      <option value="car">Car</option>
+      <option value="suv">SUV</option>
+      <option value="truck">Truck</option>
+      <option value="bus">Bus</option>
+    </select>
+    <select id="carColor">
+      <option value="red">Red</option>
+      <option value="blue">Blue</option>
+      <option value="gray">Gray</option>
+      <option value="green">Green</option>
+      <option value="yellow">Yellow</option>
+      <option value="black">Black</option>
+      <option value="white">White</option>
+    </select>
+    <input type="text" id="carMake"  placeholder="Make" />
+    <input type="text" id="carModel" placeholder="Model" />
+    <input type="number" id="carYear"  placeholder="Year" />
+    <input type="text" id="carStock" placeholder="Stock #" />
+    <button id="createCar">Add to Map</button>
+  </div>
+
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <script>
+    window.onload = function () {
+      const API_URL = 'https://fijtmu0jye.execute-api.us-east-1.amazonaws.com';
+      const S3_BASE = 'http://autovend-lotmap-site.s3-website-us-east-1.amazonaws.com';
+
+      const map = L.map('map', {
+        crs: L.CRS.Simple,
+        zoomControl: false, dragging: false, scrollWheelZoom: false,
+        doubleClickZoom: false, boxZoom: false, keyboard: false, zoomSnap: 0
+      });
+
+      const imageWidth = 1600, imageHeight = 900;
+      const bounds = [[0,0], [imageHeight, imageWidth]];
+      const image = L.imageOverlay(`${S3_BASE}/your-lot.png`, bounds).addTo(map);
+      map.fitBounds(bounds);
+
+      const cars = []; let carCount = 0;
+
+      // ---------- rotation button (single arrow) ----------
+      const rotateBtn = document.createElement('div');
+      rotateBtn.className = 'rotate-btn';
+      rotateBtn.title = 'Rotate 45°';
+      rotateBtn.textContent = '↻'; // arrow symbol
+      document.body.appendChild(rotateBtn);
+
+      let rotateCtx = { marker: null, car: null, hideTimer: null };
+      function positionRotateBtn(marker) {
+        const pt = map.latLngToContainerPoint(marker.getLatLng());
+        rotateBtn.style.left = `${pt.x + 16}px`;
+        rotateBtn.style.top  = `${pt.y - 16}px`;
+      }
+      function showRotateBtn(marker, car) {
+        rotateCtx.marker = marker; rotateCtx.car = car;
+        if (rotateCtx.hideTimer) { clearTimeout(rotateCtx.hideTimer); rotateCtx.hideTimer = null; }
+        positionRotateBtn(marker);
+        rotateBtn.style.display = 'block';
+      }
+      function hideRotateBtnSoon() {
+        if (rotateCtx.hideTimer) clearTimeout(rotateCtx.hideTimer);
+        rotateCtx.hideTimer = setTimeout(() => {
+          rotateBtn.style.display = 'none';
+          rotateCtx.marker = null; rotateCtx.car = null;
+        }, 220);
+      }
+      rotateBtn.addEventListener('mouseenter', () => {
+        if (rotateCtx.hideTimer) { clearTimeout(rotateCtx.hideTimer); rotateCtx.hideTimer = null; }
+      });
+      rotateBtn.addEventListener('mouseleave', hideRotateBtnSoon);
+
+      rotateBtn.addEventListener('click', () => {
+        if (!rotateCtx.marker || !rotateCtx.car) return;
+        const car = rotateCtx.car;
+        car.rotation = ((Number(car.rotation) || 0) + 45) % 360;
+
+        const el = rotateCtx.marker.getElement();
+        if (el) {
+          const img = el.querySelector('img');
+          if (img) {
+            img.style.transform = `rotate(${car.rotation}deg)`;
+            img.style.transformOrigin = '50% 50%';
+          }
+        }
+        // persist
+        fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(car)
+        }).catch(()=>{});
+        // keep button visible & re-positioned
+        positionRotateBtn(rotateCtx.marker);
+      });
+
+      // ---------- helpers ----------
+      function createCarMarker(car) {
+        car.rotation = Number(car.rotation || 0);
+
+        const iconUrl = `${S3_BASE}/${car.type}-icon.png`;
+        const icon = L.divIcon({
+          className: 'car-wrapper',
+          html: `<img src="${iconUrl}" class="tint-${car.color}"
+                 style="width: 48px; height: 64px; transform: rotate(${car.rotation}deg); transform-origin: 50% 50%;">`,
+          iconSize: [48, 64]
+        });
+
+        const marker = L.marker([car.y, car.x], { icon, draggable: true }).addTo(map);
+
+        const tooltipText = `
+          <b>${car.make || ''} ${car.model || ''}</b><br>
+          Year: ${car.year || '-'}<br>
+          Stock #: ${car.stock || '-'}
+        `;
+        marker.bindTooltip(tooltipText, { permanent: false, direction: 'top', offset: [0, -10], opacity: 0.9 });
+
+        marker.on('drag', () => {
+          // if dragging, keep the arrow near marker (if visible)
+          if (rotateBtn.style.display === 'block' && rotateCtx.marker === marker) {
+            positionRotateBtn(marker);
+          }
+        });
+
+        marker.on('dragend', (e) => {
+          const pos = e.target.getLatLng();
+          car.x = pos.lng; car.y = pos.lat;
+          fetch(API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(car)
+          }).catch(()=>{});
+        });
+
+        marker.on('mouseover', () => showRotateBtn(marker, car));
+        marker.on('mouseout', hideRotateBtnSoon);
+
+        marker.on('click', function() {
+          if (confirm(`Delete ${car.make} ${car.model}?`)) {
+            fetch(`${API_URL}?id=${encodeURIComponent(car.id)}`, { method: 'DELETE' })
+              .then(() => map.removeLayer(marker))
+              .catch(err => console.error('Error deleting car:', err));
+          }
+        });
+      }
+
+      // ---------- load existing cars ----------
+      fetch(API_URL)
+        .then(res => res.json())
+        .then(data => {
+          (Array.isArray(data) ? data : (data.items || [])).forEach(car => {
+            createCarMarker(car);
+            cars.push(car);
+            carCount++;
+          });
+        })
+        .catch(err => console.error('Error loading cars:', err));
+
+      // ---------- UI handlers ----------
+      document.getElementById('addCarBtn').onclick = () => {
+        const form = document.getElementById('carForm');
+        form.style.display = (form.style.display === 'none') ? 'block' : 'none';
+      };
+
+      document.getElementById('createCar').onclick = () => {
+        const type  = document.getElementById('carType').value;
+        const color = document.getElementById('carColor').value;
+        const make  = document.getElementById('carMake').value;
+        const model = document.getElementById('carModel').value;
+        const year  = document.getElementById('carYear').value;
+        const stock = document.getElementById('carStock').value;
+      
+
+        const newCar = { type, color, make, model, year, stock, x: 500, y: 500, rotation: 0 };
+
+        createCarMarker(newCar); // temporarily no id
+
+        fetch(API_URL, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(newCar)
+        })
+        .then(res => res.json())
+        .then(data => {
+          // Assign the server-generated ID so future POST/DELETEs use it
+          if (data && data.item && data.item.id) {
+           newCar.id = data.item.id;
+          }
+          console.log('Car saved:', data);
+        })
+        .catch(err => console.error('Error saving car:', err));
+
+
+        document.getElementById('carForm').style.display = 'none';
+      };
+    };
+  </script>
+</body>
+</html>

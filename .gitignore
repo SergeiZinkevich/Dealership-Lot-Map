@@ -1,0 +1,6 @@
+# .gitignore
+node_modules/
+*.zip
+.DS_Store
+.env
+.terraform/
